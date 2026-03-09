@@ -1,8 +1,8 @@
 import { Router, Request, Response } from "express";
-import { pool } from "./db.js";
+import { AppError } from "./errors.js";
+import { createProduct, placeOrder } from "./services.js";
 
 const router = Router();
-
 
 router.post("/products", async (req: Request, res: Response) => {
   const { sku, quantity_on_hand } = req.body;
@@ -13,26 +13,24 @@ router.post("/products", async (req: Request, res: Response) => {
   }
 
   if (!Number.isInteger(quantity_on_hand) || quantity_on_hand < 0) {
-    res.status(400).json({ error: "quantity_on_hand must be a non-negative integer" });
+    res
+      .status(400)
+      .json({ error: "quantity_on_hand must be a non-negative integer" });
     return;
   }
 
   try {
-    const result = await pool.query(
-      "INSERT INTO products (sku, quantity_on_hand) VALUES ($1, $2) RETURNING *",
-      [sku, quantity_on_hand]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (err: any) {
-    if (err.code === "23505") {
-      res.status(409).json({ error: "SKU already exists" });
+    const product = await createProduct(sku, quantity_on_hand);
+    res.status(201).json(product);
+  } catch (err: unknown) {
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
     console.error("Error creating product:", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
-
 
 router.post("/orders", async (req: Request, res: Response) => {
   const { product_id, quantity } = req.body;
@@ -47,50 +45,16 @@ router.post("/orders", async (req: Request, res: Response) => {
     return;
   }
 
-  const client = await pool.connect();
   try {
-    await client.query("BEGIN");
-
-    // Lock the product row to prevent concurrent modifications
-    const productResult = await client.query(
-      "SELECT id, quantity_on_hand FROM products WHERE id = $1 FOR UPDATE",
-      [product_id]
-    );
-
-    if (productResult.rows.length === 0) {
-      await client.query("ROLLBACK");
-      res.status(400).json({ error: "Product not found" });
+    const order = await placeOrder(product_id, quantity);
+    res.status(201).json(order);
+  } catch (err: unknown) {
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
-
-    const product = productResult.rows[0];
-
-    if (product.quantity_on_hand < quantity) {
-      await client.query("ROLLBACK");
-      res.status(400).json({ error: "Insufficient inventory" });
-      return;
-    }
-
-    // Decrement inventory
-    await client.query(
-      "UPDATE products SET quantity_on_hand = quantity_on_hand - $1 WHERE id = $2",
-      [quantity, product_id]
-    );
-
-    // Create the order
-    const orderResult = await client.query(
-      "INSERT INTO orders (product_id, quantity) VALUES ($1, $2) RETURNING *",
-      [product_id, quantity]
-    );
-
-    await client.query("COMMIT");
-    res.status(201).json(orderResult.rows[0]);
-  } catch (err) {
-    await client.query("ROLLBACK");
     console.error("Error placing order:", err);
     res.status(500).json({ error: "Internal server error" });
-  } finally {
-    client.release();
   }
 });
 
