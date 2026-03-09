@@ -10,8 +10,8 @@ export async function createProduct(sku: string, quantityOnHand: number) {
       [sku, quantityOnHand],
     );
     return result.rows[0];
-  } catch (err: any) {
-    if (err.code === PG_UNIQUE_VIOLATION) {
+  } catch (err: unknown) {
+    if (err instanceof Error && "code" in err && err.code === PG_UNIQUE_VIOLATION) {
       throw new AppError(409, "SKU already exists");
     }
     throw err;
